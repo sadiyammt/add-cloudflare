@@ -14,6 +14,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var prefs: PrefsManager
 
+    private var licenseCheckInProgress = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -99,7 +101,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Start Backup with License Verification
+        // Start Backup
         binding.btnStart.setOnClickListener {
 
             if (!prefs.isConfigured()) {
@@ -108,137 +110,186 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            binding.btnStart.isEnabled = false
-            binding.txtStatus.text = "Checking license..."
-
-            LicenseManager.checkLicense(this) { valid, message ->
-
-                binding.btnStart.isEnabled = true
-
-                if (valid) {
-
-                    val intent = Intent(
-                        this,
-                        BackupForegroundService::class.java
-                    )
-
-                    ContextCompat.startForegroundService(
-                        this,
-                        intent
-                    )
-
-                    prefs.isRunning = true
-                    ServiceWatchdogWorker.schedule(this)
-
-                    updateStatusText()
-
-                    Toast.makeText(
-                        this,
-                        "Backup started",
-                        Toast.LENGTH_SHORT
-                    ).show()
-
-                } else {
-
-                    prefs.isRunning = false
-                    binding.txtStatus.text = message
-
-                    Toast.makeText(
-                        this,
-                        "License verification failed: $message",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
+            verifyLicenseBeforeStarting()
         }
 
         // Stop Backup
         binding.btnStop.setOnClickListener {
 
-            stopService(
-                Intent(this, BackupForegroundService::class.java)
+            stopBackupService()
+        }
+    }
+
+    /**
+     * Verify License Before Starting Backup
+     */
+    private fun verifyLicenseBeforeStarting() {
+
+        if (licenseCheckInProgress) return
+
+        licenseCheckInProgress = true
+
+        binding.btnStart.isEnabled = false
+        binding.txtStatus.text = "Checking license..."
+
+        LicenseManager.checkLicense(this) { valid, message ->
+
+            if (isFinishing || isDestroyed) return@checkLicense
+
+            licenseCheckInProgress = false
+            binding.btnStart.isEnabled = true
+
+            if (valid) {
+
+                startBackupService()
+
+            } else {
+
+                binding.txtStatus.text = message
+
+                Toast.makeText(
+                    this,
+                    "License verification failed: $message",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    /**
+     * Start Backup Foreground Service
+     */
+    private fun startBackupService() {
+
+        try {
+
+            val intent = Intent(
+                this,
+                BackupForegroundService::class.java
             )
+
+            ContextCompat.startForegroundService(
+                this,
+                intent
+            )
+
+            prefs.isRunning = true
+
+            ServiceWatchdogWorker.schedule(this)
+
+            updateStatusText()
+
+            Toast.makeText(
+                this,
+                "Backup started",
+                Toast.LENGTH_SHORT
+            ).show()
+
+        } catch (e: Exception) {
 
             prefs.isRunning = false
 
             ServiceWatchdogWorker.cancel(this)
 
             updateStatusText()
+
+            Toast.makeText(
+                this,
+                "Unable to start backup: ${e.message}",
+                Toast.LENGTH_LONG
+            ).show()
         }
+    }
+
+    /**
+     * Stop Backup Service
+     */
+    private fun stopBackupService() {
+
+        stopService(
+            Intent(
+                this,
+                BackupForegroundService::class.java
+            )
+        )
+
+        prefs.isRunning = false
+
+        ServiceWatchdogWorker.cancel(this)
+
+        updateStatusText()
+
+        Toast.makeText(
+            this,
+            "Backup stopped",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     override fun onResume() {
         super.onResume()
 
         updateStatusText()
+
         selfHealServiceIfNeeded()
     }
 
-    // Restart Backup only after License Verification
+    /**
+     * Restart Service Only After License Verification
+     */
     private fun selfHealServiceIfNeeded() {
 
         if (!prefs.isRunning) return
+
+        if (licenseCheckInProgress) return
 
         val staleThresholdMs = 5 * 60 * 1000L
 
         val elapsed =
             System.currentTimeMillis() - prefs.lastHeartbeat
 
-        if (elapsed > staleThresholdMs) {
+        if (elapsed <= staleThresholdMs) return
 
-            LicenseManager.checkLicense(this) { valid, message ->
+        licenseCheckInProgress = true
 
-                if (valid && prefs.isRunning) {
+        LicenseManager.checkLicense(this) { valid, message ->
 
-                    val intent = Intent(
-                        this,
-                        BackupForegroundService::class.java
-                    )
+            if (isFinishing || isDestroyed) return@checkLicense
 
-                    ContextCompat.startForegroundService(
-                        this,
-                        intent
-                    )
+            licenseCheckInProgress = false
 
-                    ServiceWatchdogWorker.schedule(this)
+            if (valid && prefs.isRunning) {
 
-                    Toast.makeText(
-                        this,
-                        "Backup service restarted",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                startBackupService()
 
-                } else {
+                Toast.makeText(
+                    this,
+                    "Backup service restarted",
+                    Toast.LENGTH_SHORT
+                ).show()
 
-                    stopService(
-                        Intent(
-                            this,
-                            BackupForegroundService::class.java
-                        )
-                    )
+            } else if (!valid) {
 
-                    prefs.isRunning = false
+                stopBackupService()
 
-                    ServiceWatchdogWorker.cancel(this)
-
-                    updateStatusText()
-
-                    Toast.makeText(
-                        this,
-                        "License verification failed: $message",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
+                Toast.makeText(
+                    this,
+                    "License verification failed: $message",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
 
-    // Update Backup Status
+    /**
+     * Update Backup Status
+     */
     private fun updateStatusText() {
 
         if (prefs.isRunning) {
 
-            binding.txtStatus.text = "Running — backing up"
+            binding.txtStatus.text =
+                "Running — backing up"
 
             binding.statusDot.setBackgroundResource(
                 R.drawable.dot_on
