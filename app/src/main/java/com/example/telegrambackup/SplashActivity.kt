@@ -3,8 +3,6 @@ package com.example.telegrambackup
 
 import android.content.Intent
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import androidx.appcompat.app.AppCompatActivity
 
 class SplashActivity : AppCompatActivity() {
@@ -13,20 +11,29 @@ class SplashActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_splash)
 
-        Handler(Looper.getMainLooper()).postDelayed({
+        checkLicense()
+    }
 
-            if (LicenseManager.isActivated(this)) {
+    private fun checkLicense() {
+
+        LicenseManager.checkLicense(this) { active, message ->
+
+            if (isFinishing || isDestroyed) return@checkLicense
+
+            if (active) {
+
                 startActivity(
                     Intent(this, LockActivity::class.java)
                 )
+
             } else {
+
                 startActivity(
                     Intent(this, ActivationActivity::class.java)
                 )
             }
 
             finish()
-
-        }, 1200)
+        }
     }
 }
